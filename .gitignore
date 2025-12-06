@@ -129,3 +129,11 @@ dmypy.json
 *.swo
 *~
 
+# Benchmarks
+benchmarks/
+.benchmarks/
+
+# Ruff cache
+.ruff_cache/
+ruff_cache/
+
