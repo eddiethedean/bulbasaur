@@ -34,7 +34,7 @@ Bulbasaur provides simple, bidirectional conversion functions to transform schem
 - ✅ **Type Safety**: Clear error messages for unsupported types and invalid schemas
 - ✅ **Simple API**: Functional, stateless functions with minimal dependencies
 - ✅ **Schema Validation**: Automatic validation of schemas before conversion
-- ✅ **Primary Key Detection**: Smart primary key detection and auto-generation
+- ✅ **Explicit Primary Keys**: Specify primary key fields explicitly for clarity and control
 
 ## Installation
 
@@ -89,9 +89,9 @@ pyspark_schema = StructType([
 ])
 
 # Convert to SQLAlchemy model
-Person = to_sqlalchemy_model(pyspark_schema, class_name="Person", base=Base)
-print(Person.__tablename__)  # "person"
-print(Person.name)  # Column definition
+Person = to_sqlalchemy_model(pyspark_schema, primary_key="name", class_name="Person", base=Base)
+print(Person.__tablename__)  # person
+print(Person.name)  # Person.name
 ```
 
 ### Converting SQLAlchemy Model to PySpark Schema
@@ -114,9 +114,7 @@ class Person(Base):
 # Convert to PySpark schema
 pyspark_schema = to_pyspark_schema(Person)
 print(pyspark_schema)
-# StructType([StructField('name', StringType(), True),
-#             StructField('age', IntegerType(), True),
-#             StructField('score', DoubleType(), True)])
+# StructType([StructField('name', StringType(), False), StructField('age', IntegerType(), True), StructField('score', DoubleType(), True)])
 ```
 
 ### Converting PySpark Schema to SQLModel Class
@@ -127,15 +125,17 @@ from bulbasaur import to_sqlmodel_class
 
 # Define a PySpark schema
 pyspark_schema = StructType([
+    StructField("id", IntegerType(), False),
     StructField("name", StringType(), False),
     StructField("age", IntegerType(), False),
     StructField("score", DoubleType(), True),
 ])
 
 # Convert to SQLModel class
-Person = to_sqlmodel_class(pyspark_schema, class_name="Person")
-print(Person.__name__)  # "Person"
-print(Person.__annotations__)  # Type annotations
+Person = to_sqlmodel_class(pyspark_schema, primary_key="id", class_name="Person")
+print(Person.__name__)  # Person
+print(Person.__annotations__)
+# {'id': <class 'int'>, 'name': <class 'str'>, 'age': <class 'int'>, 'score': typing.Optional[float]}
 ```
 
 ### Converting SQLModel Class to PySpark Schema
@@ -154,7 +154,7 @@ pyspark_schema = to_pyspark_schema(Person)
 print(pyspark_schema)
 # StructType([StructField('name', StringType(), False),
 #             StructField('age', IntegerType(), False),
-#             StructField('score', DoubleType(), True)])
+#             StructField('score', StringType(), True)])
 ```
 
 ## Use Cases
@@ -258,7 +258,7 @@ schema = StructType([
     StructField("name", StringType(), True),
 ])
 
-Model = to_sqlalchemy_model(schema, class_name="MyModel", base=CustomBase)
+Model = to_sqlalchemy_model(schema, primary_key="id", class_name="MyModel", base=CustomBase)
 ```
 
 ### Round-Trip Conversion
@@ -278,12 +278,42 @@ original = StructType([
 ])
 
 # Convert to SQLAlchemy and back
-model = to_sqlalchemy_model(original, base=Base)
+model = to_sqlalchemy_model(original, primary_key="name", base=Base)
 converted_back = to_pyspark_schema(model)
 
 # Verify types match
 assert len(converted_back.fields) == len(original.fields)
 assert converted_back.fields[0].name == original.fields[0].name
+```
+
+### Composite Primary Keys
+
+```python
+from pyspark.sql.types import StructType, StructField, StringType, IntegerType
+from bulbasaur import to_sqlalchemy_model
+from sqlalchemy.orm import DeclarativeBase
+
+class Base(DeclarativeBase):
+    pass
+
+# Define schema with multiple fields for composite key
+schema = StructType([
+    StructField("user_id", IntegerType(), False),
+    StructField("role_id", IntegerType(), False),
+    StructField("permission", StringType(), True),
+])
+
+# Convert with composite primary key
+UserRole = to_sqlalchemy_model(
+    schema, 
+    primary_key=["user_id", "role_id"], 
+    class_name="UserRole", 
+    base=Base
+)
+
+# Both fields are marked as primary keys
+assert UserRole.__table__.columns["user_id"].primary_key is True
+assert UserRole.__table__.columns["role_id"].primary_key is True
 ```
 
 ## Error Handling
@@ -305,7 +335,7 @@ except ConversionError as e:
 
 ## API Reference
 
-### `to_sqlalchemy_model(pyspark_schema, class_name="GeneratedModel", base=None)`
+### `to_sqlalchemy_model(pyspark_schema, primary_key, class_name="GeneratedModel", base=None)`
 
 Convert a PySpark `StructType` to a SQLAlchemy model class.
 
@@ -314,6 +344,7 @@ Convert a PySpark `StructType` to a SQLAlchemy model class.
 | Parameter         | Type                          | Default            | Description                                    |
 | ----------------- | ----------------------------- | ------------------ | ---------------------------------------------- |
 | `pyspark_schema`  | `pyspark.sql.types.StructType`| *required*         | PySpark schema to convert                      |
+| `primary_key`     | `str` or `list[str]`          | *required*         | Field name(s) to use as primary key. Can be a single string or list for composite keys. |
 | `class_name`      | `str`                         | `"GeneratedModel"`  | Name for the generated model class             |
 | `base`            | `Type[DeclarativeBase]`       | `DeclarativeBase`  | Base class for the model (optional)            |
 
@@ -323,7 +354,7 @@ Convert a PySpark `StructType` to a SQLAlchemy model class.
 
 **Raises:**
 
-- `SchemaError`: If the schema structure is invalid (duplicate fields, empty names, etc.)
+- `SchemaError`: If the schema structure is invalid (duplicate fields, empty names, etc.) or primary key field(s) not found
 - `UnsupportedTypeError`: If a type cannot be converted (ArrayType, MapType, nested StructType)
 
 **Example:**
@@ -341,7 +372,7 @@ schema = StructType([
     StructField("age", IntegerType(), True),
 ])
 
-Person = to_sqlalchemy_model(schema, class_name="Person", base=Base)
+Person = to_sqlalchemy_model(schema, primary_key="name", class_name="Person", base=Base)
 # Person is now a SQLAlchemy model class
 ```
 
@@ -387,7 +418,7 @@ schema = to_pyspark_schema(Person)
 
 ---
 
-### `to_sqlmodel_class(pyspark_schema, class_name="GeneratedModel")`
+### `to_sqlmodel_class(pyspark_schema, primary_key, class_name="GeneratedModel")`
 
 Convert a PySpark `StructType` to a SQLModel class with type annotations.
 
@@ -396,6 +427,7 @@ Convert a PySpark `StructType` to a SQLModel class with type annotations.
 | Parameter         | Type                          | Default            | Description                                    |
 | ----------------- | ----------------------------- | ------------------ | ---------------------------------------------- |
 | `pyspark_schema`  | `pyspark.sql.types.StructType`| *required*         | PySpark schema to convert                      |
+| `primary_key`     | `str`                         | *required*         | Field name to use as primary key (must be a single string) |
 | `class_name`      | `str`                         | `"GeneratedModel"`  | Name for the generated model class             |
 
 **Returns:**
@@ -404,7 +436,7 @@ Convert a PySpark `StructType` to a SQLModel class with type annotations.
 
 **Raises:**
 
-- `SchemaError`: If the schema structure is invalid
+- `SchemaError`: If the schema structure is invalid or primary key field not found
 - `UnsupportedTypeError`: If a type cannot be converted
 - `ImportError`: If SQLModel is not installed
 
@@ -415,13 +447,14 @@ from pyspark.sql.types import StructType, StructField, StringType, IntegerType
 from bulbasaur import to_sqlmodel_class
 
 schema = StructType([
+    StructField("id", IntegerType(), False),
     StructField("name", StringType(), False),
     StructField("age", IntegerType(), True),
 ])
 
-Person = to_sqlmodel_class(schema, class_name="Person")
+Person = to_sqlmodel_class(schema, primary_key="id", class_name="Person")
 # Person is now a SQLModel class with type annotations
-person = Person(name="Alice", age=30)
+person = Person(id=1, name="Alice", age=30)
 ```
 
 ## Development

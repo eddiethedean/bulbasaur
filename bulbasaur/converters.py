@@ -1,7 +1,7 @@
 """Core conversion functions between PySpark schemas and SQLAlchemy/SQLModel classes."""
 
 import inspect
-from typing import TYPE_CHECKING, Any, Dict, Optional, Type, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Type, Union
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import DeclarativeBase
@@ -93,6 +93,65 @@ def _validate_pyspark_schema(schema: StructType) -> None:
                 f"Field '{field.name}' (index {schema.fields.index(field)}) has None type. "
                 "All fields must have a valid data type."
             )
+
+
+def _validate_primary_key(
+    primary_key: Union[str, List[str]],
+    schema: StructType,
+    allow_composite: bool = True,
+) -> List[str]:
+    """
+    Validate that primary key field(s) exist in the schema.
+
+    Args:
+        primary_key: Field name(s) to use as primary key
+        schema: PySpark StructType schema to validate against
+        allow_composite: Whether composite keys (list) are allowed
+
+    Returns:
+        List of validated primary key field names
+
+    Raises:
+        SchemaError: If primary key field(s) are invalid or not found in schema
+    """
+    field_names = {field.name for field in schema.fields}
+
+    # Handle single string or list
+    if isinstance(primary_key, str):
+        primary_key_fields = [primary_key]
+    elif isinstance(primary_key, list):
+        if not allow_composite:
+            raise SchemaError(
+                "Composite primary keys are not supported. "
+                "Please provide a single field name as a string."
+            )
+        primary_key_fields = primary_key
+    else:
+        raise SchemaError(
+            f"primary_key must be a string or list of strings, got {type(primary_key).__name__}"
+        )
+
+    # Validate primary key fields
+    if not primary_key_fields:
+        raise SchemaError("primary_key cannot be empty. At least one field must be specified.")
+
+    # Check each field exists in schema
+    missing_fields = [field for field in primary_key_fields if field not in field_names]
+    if missing_fields:
+        raise SchemaError(
+            f"Primary key field(s) not found in schema: {missing_fields}. "
+            f"Available fields: {sorted(field_names)}"
+        )
+
+    # Check for duplicate fields
+    if len(primary_key_fields) != len(set(primary_key_fields)):
+        duplicates = [field for field in primary_key_fields if primary_key_fields.count(field) > 1]
+        raise SchemaError(
+            f"Duplicate primary key fields specified: {set(duplicates)}. "
+            "Each field can only appear once."
+        )
+
+    return primary_key_fields
 
 
 def _convert_pyspark_type_to_sqlalchemy(
@@ -195,6 +254,7 @@ def _convert_sqlalchemy_type_to_pyspark(
 
 def to_sqlalchemy_model(
     pyspark_schema: StructType,
+    primary_key: Union[str, List[str]],
     class_name: str = "GeneratedModel",
     base: Optional[Type["DeclarativeBase"]] = None,
 ) -> Type["DeclarativeBase"]:
@@ -203,6 +263,8 @@ def to_sqlalchemy_model(
 
     Args:
         pyspark_schema: PySpark StructType schema
+        primary_key: Field name(s) to use as primary key. Can be a single string or
+            list of strings for composite keys.
         class_name: Name for the generated model class
         base: Optional base class (defaults to DeclarativeBase)
 
@@ -210,10 +272,15 @@ def to_sqlalchemy_model(
         SQLAlchemy model class
 
     Raises:
-        SchemaError: If the schema structure is invalid
+        SchemaError: If the schema structure is invalid or primary key field(s) not found
         UnsupportedTypeError: If a type cannot be converted
     """
     _validate_pyspark_schema(pyspark_schema)
+
+    # Validate primary key
+    primary_key_fields = _validate_primary_key(
+        primary_key, schema=pyspark_schema, allow_composite=True
+    )
 
     # Validate class_name
     if not class_name or not isinstance(class_name, str):
@@ -234,25 +301,15 @@ def to_sqlalchemy_model(
     }
 
     # Convert each field
-    has_primary_key = False
     for field in pyspark_schema.fields:
         field_name = field.name
         sqlalchemy_type = _convert_pyspark_type_to_sqlalchemy(
             field.dataType,
             nullable=field.nullable,
         )
-        # Check if field name suggests it's a primary key
-        is_pk = field_name.lower() in ("id", "pk", "primary_key")
-        if is_pk:
-            has_primary_key = True
+        # Set primary_key=True if this field is in the primary key list
+        is_pk = field_name in primary_key_fields
         attrs[field_name] = Column(sqlalchemy_type, nullable=field.nullable, primary_key=is_pk)
-
-    # SQLAlchemy requires at least one primary key
-    # If no primary key found, add an auto-incrementing id
-    if not has_primary_key:
-        from sqlalchemy import Integer
-
-        attrs["id"] = Column(Integer, primary_key=True, autoincrement=True)
 
     # Create the model class
     model_class = type(class_name, (base,), attrs)
@@ -438,6 +495,7 @@ def _python_type_to_pyspark(python_type: Any) -> DataType:
 
 def to_sqlmodel_class(
     pyspark_schema: StructType,
+    primary_key: str,
     class_name: str = "GeneratedModel",
 ) -> Type["SQLModel"]:
     """
@@ -445,13 +503,14 @@ def to_sqlmodel_class(
 
     Args:
         pyspark_schema: PySpark StructType schema
+        primary_key: Field name to use as primary key (must be a single string)
         class_name: Name for the generated model class
 
     Returns:
         SQLModel class
 
     Raises:
-        SchemaError: If the schema structure is invalid
+        SchemaError: If the schema structure is invalid or primary key field not found
         UnsupportedTypeError: If a type cannot be converted
         ImportError: If SQLModel is not installed
     """
@@ -459,6 +518,12 @@ def to_sqlmodel_class(
         raise ImportError("SQLModel is not installed. Install it with: pip install sqlmodel")
 
     _validate_pyspark_schema(pyspark_schema)
+
+    # Validate primary key (single key only for SQLModel)
+    primary_key_fields = _validate_primary_key(
+        primary_key, schema=pyspark_schema, allow_composite=False
+    )
+    primary_key_field = primary_key_fields[0]  # Single field
 
     # Validate class_name
     if not class_name or not isinstance(class_name, str):
@@ -470,6 +535,9 @@ def to_sqlmodel_class(
             "digits, and underscores."
         )
 
+    # Import Field from sqlmodel
+    from sqlmodel import Field
+
     # Build annotations dictionary
     annotations: Dict[str, Any] = {}
     # Store field defaults for SQLModel
@@ -480,15 +548,30 @@ def to_sqlmodel_class(
         field_name = field.name
         python_type = _pyspark_type_to_python(field.dataType)
 
+        # Check if this is the primary key field
+        is_pk = field_name == primary_key_field
+
         # Make type Optional if nullable
         if field.nullable:
             from typing import Optional
 
             python_type = Optional[python_type]  # type: ignore[assignment]
-            # For nullable fields, set default to None
-            field_defaults[field_name] = None
+            # For nullable fields, set default to None (unless it's the primary key)
+            if not is_pk:
+                field_defaults[field_name] = None
+        elif is_pk:
+            # Primary key fields should not be nullable
+            # Keep the non-optional type for primary key
+            pass
 
         annotations[field_name] = python_type
+
+        # Set Field(primary_key=True) for primary key field
+        if is_pk:
+            field_defaults[field_name] = Field(primary_key=True)
+        elif field.nullable:
+            # Already handled above with None default
+            pass
 
     # Create the SQLModel class
     namespace = {

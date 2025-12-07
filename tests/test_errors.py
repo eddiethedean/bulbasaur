@@ -18,12 +18,13 @@ class TestErrorHandling:
             pass
 
         with pytest.raises(SchemaError, match="Expected StructType"):
-            to_sqlalchemy_model("not a schema", base=TestBase)
+            to_sqlalchemy_model("not a schema", primary_key="id", base=TestBase)  # type: ignore
 
     def test_unsupported_array_type(self):
         """Test that ArrayType raises UnsupportedTypeError."""
         schema = StructType(
             [
+                StructField("id", StringType(), False),
                 StructField("tags", ArrayType(StringType()), True),
             ]
         )
@@ -32,7 +33,7 @@ class TestErrorHandling:
             pass
 
         with pytest.raises(UnsupportedTypeError, match="ArrayType"):
-            to_sqlalchemy_model(schema, base=TestBase)
+            to_sqlalchemy_model(schema, primary_key="id", base=TestBase)
 
     def test_duplicate_field_names(self):
         """Test that duplicate field names raise SchemaError."""
@@ -47,4 +48,4 @@ class TestErrorHandling:
             pass
 
         with pytest.raises(SchemaError, match="Duplicate field names"):
-            to_sqlalchemy_model(schema, base=TestBase)
+            to_sqlalchemy_model(schema, primary_key="name", base=TestBase)

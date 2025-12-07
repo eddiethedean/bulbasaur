@@ -52,6 +52,7 @@ class TestAllPySparkTypes:
 
         schema = StructType(
             [
+                StructField("id", IntegerType(), False),
                 StructField("byte_field", ByteType(), True),
                 StructField("short_field", ShortType(), True),
                 StructField("int_field", IntegerType(), True),
@@ -68,7 +69,7 @@ class TestAllPySparkTypes:
             ]
         )
 
-        model = to_sqlalchemy_model(schema, class_name="AllTypes", base=TestBase)
+        model = to_sqlalchemy_model(schema, primary_key="id", class_name="AllTypes", base=TestBase)
 
         assert hasattr(model, "byte_field")
         assert hasattr(model, "short_field")
@@ -92,13 +93,16 @@ class TestAllPySparkTypes:
 
         schema = StructType(
             [
+                StructField("id", IntegerType(), False),
                 StructField("price", DecimalType(10, 2), True),
                 StructField("amount", DecimalType(20, 4), True),
                 StructField("small", DecimalType(5, 0), True),
             ]
         )
 
-        model = to_sqlalchemy_model(schema, class_name="DecimalTest", base=TestBase)
+        model = to_sqlalchemy_model(
+            schema, primary_key="id", class_name="DecimalTest", base=TestBase
+        )
 
         price_col = model.__table__.columns["price"]
         assert isinstance(price_col.type, Numeric)
@@ -219,7 +223,9 @@ class TestRoundTrip:
         )
 
         # Convert to SQLAlchemy
-        model = to_sqlalchemy_model(original, class_name="RoundTrip1", base=TestBase)
+        model = to_sqlalchemy_model(
+            original, primary_key="name", class_name="RoundTrip1", base=TestBase
+        )
 
         # Convert back to PySpark
         converted = to_pyspark_schema(model)
@@ -227,8 +233,7 @@ class TestRoundTrip:
         # Check field names match
         original_names = {f.name for f in original.fields}
         converted_names = {f.name for f in converted.fields}
-        # Note: id field is added automatically, so we check subset
-        assert original_names.issubset(converted_names)
+        assert original_names == converted_names
 
     def test_sqlalchemy_to_pyspark_and_back(self):
         """Test SQLAlchemy -> PySpark -> SQLAlchemy round trip."""
@@ -250,7 +255,9 @@ class TestRoundTrip:
         pyspark_schema = to_pyspark_schema(Original)
 
         # Convert back to SQLAlchemy
-        new_model = to_sqlalchemy_model(pyspark_schema, class_name="RoundTrip2", base=TestBase2)
+        new_model = to_sqlalchemy_model(
+            pyspark_schema, primary_key="id", class_name="RoundTrip2", base=TestBase2
+        )
 
         # Check fields exist
         assert hasattr(new_model, "id")
@@ -268,10 +275,15 @@ class TestEdgeCases:
         class TestBase(DeclarativeBase):
             pass
 
-        schema = StructType([StructField("map_field", MapType(StringType(), IntegerType()), True)])
+        schema = StructType(
+            [
+                StructField("id", IntegerType(), False),
+                StructField("map_field", MapType(StringType(), IntegerType()), True),
+            ]
+        )
 
         with pytest.raises(UnsupportedTypeError, match="MapType"):
-            to_sqlalchemy_model(schema, base=TestBase)
+            to_sqlalchemy_model(schema, primary_key="id", base=TestBase)
 
     def test_unsupported_struct_type_nested(self):
         """Test that nested StructType raises UnsupportedTypeError."""
@@ -280,10 +292,15 @@ class TestEdgeCases:
             pass
 
         nested_struct = StructType([StructField("nested", StringType(), True)])
-        schema = StructType([StructField("struct_field", nested_struct, True)])
+        schema = StructType(
+            [
+                StructField("id", IntegerType(), False),
+                StructField("struct_field", nested_struct, True),
+            ]
+        )
 
         with pytest.raises(UnsupportedTypeError, match="StructType"):
-            to_sqlalchemy_model(schema, base=TestBase)
+            to_sqlalchemy_model(schema, primary_key="id", base=TestBase)
 
     def test_invalid_model_type(self):
         """Test that invalid model type raises SchemaError."""
@@ -370,66 +387,6 @@ class TestEdgeCases:
         assert nullable_map["score"] is False
 
 
-class TestPrimaryKeyDetection:
-    """Test primary key detection logic."""
-
-    def test_id_field_as_primary_key(self):
-        """Test that 'id' field is detected as primary key."""
-
-        class TestBase(DeclarativeBase):
-            pass
-
-        schema = StructType([StructField("id", IntegerType(), False)])
-
-        model = to_sqlalchemy_model(schema, class_name="IdTest", base=TestBase)
-
-        id_col = model.__table__.columns["id"]
-        assert id_col.primary_key is True
-
-    def test_pk_field_as_primary_key(self):
-        """Test that 'pk' field is detected as primary key."""
-
-        class TestBase(DeclarativeBase):
-            pass
-
-        schema = StructType([StructField("pk", IntegerType(), False)])
-
-        model = to_sqlalchemy_model(schema, class_name="PkTest", base=TestBase)
-
-        pk_col = model.__table__.columns["pk"]
-        assert pk_col.primary_key is True
-
-    def test_primary_key_field_as_primary_key(self):
-        """Test that 'primary_key' field is detected as primary key."""
-
-        class TestBase(DeclarativeBase):
-            pass
-
-        schema = StructType([StructField("primary_key", IntegerType(), False)])
-
-        model = to_sqlalchemy_model(schema, class_name="PrimaryKeyTest", base=TestBase)
-
-        pk_col = model.__table__.columns["primary_key"]
-        assert pk_col.primary_key is True
-
-    def test_no_primary_key_adds_id(self):
-        """Test that auto-incrementing id is added when no primary key."""
-
-        class TestBase(DeclarativeBase):
-            pass
-
-        schema = StructType([StructField("name", StringType(), True)])
-
-        model = to_sqlalchemy_model(schema, class_name="NoPkTest", base=TestBase)
-
-        # Should have both 'name' and auto-added 'id'
-        assert "name" in model.__table__.columns
-        assert "id" in model.__table__.columns
-        id_col = model.__table__.columns["id"]
-        assert id_col.primary_key is True
-        assert id_col.autoincrement is True
-
-
 class TestTypeConversionEdgeCases:
     """Test edge cases in type conversion."""
 
@@ -472,6 +429,174 @@ class TestTypeConversionEdgeCases:
 
         custom_field = next(f for f in schema.fields if f.name == "custom")
         assert isinstance(custom_field.dataType, StringType)
+
+
+class TestPrimaryKeyValidation:
+    """Test primary key validation and explicit primary key specification."""
+
+    def test_missing_primary_key_field(self):
+        """Test that missing primary key field raises SchemaError."""
+
+        class TestBase(DeclarativeBase):
+            pass
+
+        schema = StructType(
+            [
+                StructField("name", StringType(), True),
+                StructField("age", IntegerType(), True),
+            ]
+        )
+
+        with pytest.raises(SchemaError, match="Primary key field"):
+            to_sqlalchemy_model(schema, primary_key="id", class_name="Test", base=TestBase)
+
+    def test_invalid_primary_key_type(self):
+        """Test that invalid primary key type raises SchemaError."""
+
+        class TestBase(DeclarativeBase):
+            pass
+
+        schema = StructType(
+            [
+                StructField("name", StringType(), True),
+            ]
+        )
+
+        with pytest.raises(SchemaError, match="primary_key must be"):
+            to_sqlalchemy_model(schema, primary_key=123, class_name="Test", base=TestBase)  # type: ignore
+
+    def test_explicit_primary_key(self):
+        """Test that explicit primary key is set correctly."""
+
+        class TestBase(DeclarativeBase):
+            pass
+
+        schema = StructType(
+            [
+                StructField("name", StringType(), True),
+                StructField("age", IntegerType(), True),
+            ]
+        )
+
+        model = to_sqlalchemy_model(schema, primary_key="name", class_name="Test", base=TestBase)
+
+        name_col = model.__table__.columns["name"]
+        age_col = model.__table__.columns["age"]
+        assert name_col.primary_key is True
+        assert age_col.primary_key is False
+
+    def test_composite_primary_key(self):
+        """Test composite primary keys."""
+
+        class TestBase(DeclarativeBase):
+            pass
+
+        schema = StructType(
+            [
+                StructField("user_id", IntegerType(), False),
+                StructField("role_id", IntegerType(), False),
+                StructField("name", StringType(), True),
+            ]
+        )
+
+        model = to_sqlalchemy_model(
+            schema, primary_key=["user_id", "role_id"], class_name="UserRole", base=TestBase
+        )
+
+        user_id_col = model.__table__.columns["user_id"]
+        role_id_col = model.__table__.columns["role_id"]
+        name_col = model.__table__.columns["name"]
+
+        assert user_id_col.primary_key is True
+        assert role_id_col.primary_key is True
+        assert name_col.primary_key is False
+
+    def test_composite_primary_key_duplicate_fields(self):
+        """Test that duplicate fields in composite key raise SchemaError."""
+
+        class TestBase(DeclarativeBase):
+            pass
+
+        schema = StructType(
+            [
+                StructField("user_id", IntegerType(), False),
+                StructField("role_id", IntegerType(), False),
+            ]
+        )
+
+        with pytest.raises(SchemaError, match="Duplicate primary key fields"):
+            to_sqlalchemy_model(
+                schema, primary_key=["user_id", "user_id"], class_name="Test", base=TestBase
+            )
+
+    def test_sqlmodel_missing_primary_key_field(self):
+        """Test that missing primary key field raises SchemaError for SQLModel."""
+        try:
+            import sqlmodel  # noqa: F401
+        except ImportError:
+            pytest.skip("SQLModel not installed")
+
+        from bulbasaur import to_sqlmodel_class
+
+        schema = StructType(
+            [
+                StructField("name", StringType(), True),
+                StructField("age", IntegerType(), True),
+            ]
+        )
+
+        with pytest.raises(SchemaError, match="Primary key field"):
+            to_sqlmodel_class(schema, primary_key="id", class_name="Test")
+
+    def test_sqlmodel_explicit_primary_key(self):
+        """Test that explicit primary key is set correctly for SQLModel."""
+        try:
+            import sqlmodel  # noqa: F401
+        except ImportError:
+            pytest.skip("SQLModel not installed")
+
+        from bulbasaur import to_sqlmodel_class
+
+        schema = StructType(
+            [
+                StructField("id", IntegerType(), False),
+                StructField("name", StringType(), True),
+                StructField("age", IntegerType(), True),
+            ]
+        )
+
+        model = to_sqlmodel_class(schema, primary_key="id", class_name="Person")
+
+        # Verify the model works correctly
+        instance = model(id=1, name="Test", age=30)
+        assert instance.id == 1
+        assert instance.name == "Test"
+        assert instance.age == 30
+
+        # Check that annotations are set correctly
+        annotations = model.__annotations__
+        assert "id" in annotations
+        assert "name" in annotations
+        assert "age" in annotations
+
+    def test_sqlmodel_composite_key_not_allowed(self):
+        """Test that SQLModel does not allow composite primary keys."""
+        try:
+            import sqlmodel  # noqa: F401
+        except ImportError:
+            pytest.skip("SQLModel not installed")
+
+        from bulbasaur import to_sqlmodel_class
+
+        schema = StructType(
+            [
+                StructField("user_id", IntegerType(), False),
+                StructField("role_id", IntegerType(), False),
+            ]
+        )
+
+        with pytest.raises(SchemaError, match="Composite primary keys are not supported"):
+            to_sqlmodel_class(schema, primary_key=["user_id", "role_id"], class_name="Test")  # type: ignore
 
 
 class TestSQLModelComprehensive:
@@ -523,7 +648,7 @@ class TestSQLModelComprehensive:
         )
 
         # Convert to SQLModel
-        model = to_sqlmodel_class(original, class_name="RoundTripModel")
+        model = to_sqlmodel_class(original, primary_key="name", class_name="RoundTripModel")
 
         # Create instance to verify it works
         instance = model(name="Test", age=30, score=95.5)

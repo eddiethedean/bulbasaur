@@ -34,7 +34,7 @@ class TestToSQLAlchemyModel:
             ]
         )
 
-        model = to_sqlalchemy_model(schema, class_name="Person1", base=TestBase)
+        model = to_sqlalchemy_model(schema, primary_key="name", class_name="Person1", base=TestBase)
 
         assert hasattr(model, "name")
         assert hasattr(model, "age")
@@ -53,7 +53,9 @@ class TestToSQLAlchemyModel:
             ]
         )
 
-        model = to_sqlalchemy_model(schema, class_name="CustomModel1", base=TestBase)
+        model = to_sqlalchemy_model(
+            schema, primary_key="id", class_name="CustomModel1", base=TestBase
+        )
         assert model.__name__ == "CustomModel1"
         assert model.__tablename__ == "custommodel1"
 
@@ -70,7 +72,9 @@ class TestToSQLAlchemyModel:
             ]
         )
 
-        model = to_sqlalchemy_model(schema, class_name="TestModel1", base=TestBase)
+        model = to_sqlalchemy_model(
+            schema, primary_key="required", class_name="TestModel1", base=TestBase
+        )
         assert model.__table__.columns["required"].nullable is False
         assert model.__table__.columns["optional"].nullable is True
 
@@ -82,11 +86,14 @@ class TestToSQLAlchemyModel:
 
         schema = StructType(
             [
+                StructField("id", IntegerType(), False),
                 StructField("price", DecimalType(10, 2), True),
             ]
         )
 
-        model = to_sqlalchemy_model(schema, class_name="TestModel2", base=TestBase)
+        model = to_sqlalchemy_model(
+            schema, primary_key="id", class_name="TestModel2", base=TestBase
+        )
         column = model.__table__.columns["price"]
         assert isinstance(column.type, Numeric)
         assert column.type.precision == 10
@@ -105,12 +112,13 @@ class TestToSQLAlchemyModel:
             pass
 
         with pytest.raises(SchemaError, match="Duplicate field names"):
-            to_sqlalchemy_model(schema, base=TestBase)
+            to_sqlalchemy_model(schema, primary_key="name", base=TestBase)
 
     def test_empty_field_name(self):
         """Test that empty field names raise SchemaError."""
         schema = StructType(
             [
+                StructField("id", IntegerType(), False),
                 StructField("", StringType(), True),
             ]
         )
@@ -119,7 +127,7 @@ class TestToSQLAlchemyModel:
             pass
 
         with pytest.raises(SchemaError, match="non-empty strings"):
-            to_sqlalchemy_model(schema, base=TestBase)
+            to_sqlalchemy_model(schema, primary_key="id", base=TestBase)
 
 
 class TestToPySparkSchema:
@@ -251,7 +259,7 @@ class TestSQLModel:
             ]
         )
 
-        Person = to_sqlmodel_class(schema, class_name="Person1")
+        Person = to_sqlmodel_class(schema, primary_key="name", class_name="Person1")
 
         assert Person.__name__ == "Person1"
         # Check annotations exist
